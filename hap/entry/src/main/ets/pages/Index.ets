@@ -2,21 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { ImageScan, scanPhoto, scanSample } from './ImageScan';
 
-class SampleCase {
-  file: string;
-  source: Resource;
-  height: number;
-  hasPhone: boolean;
-  detail: string;
-
-  constructor(file: string, source: Resource, height: number, hasPhone: boolean, detail: string) {
-    this.file = file;
-    this.source = source;
-    this.height = height;
-    this.hasPhone = hasPhone;
-    this.detail = detail;
-  }
-}
+import { publicSamples, SampleCase, syntheticSamples } from './SampleGallery';
 
 class PhotoRow {
   id: string;
@@ -36,27 +22,15 @@ class PhotoRow {
   }
 }
 
-function sampleRows(): PhotoRow[] {
-  return [
-    new PhotoRow('id', '身份证复印件', '', new SampleCase(
-      'scene-id.png', $rawfile('scene-id.png'), 400, false, '只有证件号码，验证长数字串是否误报。')),
-    new PhotoRow('id-note', '身份证复印件和备注', '', new SampleCase(
-      'scene-id-note.png', $rawfile('scene-id-note.png'), 540, true, '手机号在复印件下方的交接备注里。')),
-    new PhotoRow('form', '报名表', '', new SampleCase(
-      'scene-form.png', $rawfile('scene-form.png'), 585, true, '联系手机字段用连字符分隔数字。')),
-    new PhotoRow('chat', '聊天截图', '', new SampleCase(
-      'scene-chat.png', $rawfile('scene-chat.png'), 610, true, '对话气泡内有一串连续的手机号。')),
-    new PhotoRow('receipt', '订单收据', '', new SampleCase(
-      'scene-receipt.png', $rawfile('scene-receipt.png'), 625, false, '订单号以手机号形状开头，整串是订单编号。')),
-    new PhotoRow('small-text', '活动须知小字', '', new SampleCase(
-      'scene-small-text.png', $rawfile('scene-small-text.png'), 760, true, '页脚的小字手机号用于观察快速扫描的漏检。'))
-  ];
+function galleryRows(showPublic: boolean): PhotoRow[] {
+  const samples = showPublic ? publicSamples() : syntheticSamples();
+  return samples.map((sample: SampleCase) => new PhotoRow(sample.file, sample.title, '', sample));
 }
 
 @Entry
 @Component
 struct Index {
-  @State rows: PhotoRow[] = sampleRows();
+  @State rows: PhotoRow[] = galleryRows(true);
   @State working: boolean = false;
   @State choosing: boolean = false;
   @State activeId: string = '';
@@ -83,10 +57,19 @@ struct Index {
     }
   }
 
-  private showSamples(): void {
-    this.rows = sampleRows();
+  private showSamples(showPublic: boolean): void {
+    this.rows = galleryRows(showPublic);
     this.batchMs = -1;
     this.message = '';
+  }
+
+  private async openSource(url: string): Promise<void> {
+    try {
+      const context = getContext(this) as common.UIAbilityContext;
+      await context.openLink(url);
+    } catch {
+      this.message = '未能打开来源网页。';
+    }
   }
 
   private async runScan(index?: number): Promise<void> {
@@ -231,7 +214,7 @@ struct Index {
         }
       }
       .width('100%')
-      .aspectRatio(640 / row.sample.height)
+      .aspectRatio(row.sample.width / row.sample.height)
       .borderRadius(10)
       .clip(true)
     }
@@ -245,6 +228,27 @@ struct Index {
         this.sampleImage(row)
         Text((row.sample.hasPhone ? '含手机号' : '无手机号') + ' · ' + row.sample.detail)
           .fontSize(13).fontColor('#485672')
+        if (row.sample.credit !== undefined) {
+          Row({ space: 6 }) {
+            Text(row.sample.credit.author + ' · ' + row.sample.credit.license)
+              .fontSize(12)
+              .fontColor('#485672')
+              .layoutWeight(1)
+            Button('图源')
+              .fontSize(12)
+              .fontColor('#1C42AA')
+              .backgroundColor('#EDF2FF')
+              .height(30)
+              .enabled(!this.working && !this.choosing)
+              .onClick((): void => {
+                const sourceUrl = row.sample?.credit?.sourceUrl;
+                if (sourceUrl !== undefined) {
+                  this.openSource(sourceUrl);
+                }
+              })
+          }
+          .width('100%')
+        }
       } else {
         Image(row.uri)
           .width('100%')
@@ -296,14 +300,22 @@ struct Index {
           .fontColor('#485672')
           .width('100%')
         Row({ space: 10 }) {
-          Button('场景样图')
+          Button('公开样图')
             .backgroundColor('#E5EDFF')
             .fontColor('#1C42AA')
+            .layoutWeight(1)
             .enabled(!this.working && !this.choosing)
-            .onClick((): void => { this.showSamples(); })
+            .onClick((): void => { this.showSamples(true); })
+          Button('合成对照')
+            .backgroundColor('#E5EDFF')
+            .fontColor('#1C42AA')
+            .layoutWeight(1)
+            .enabled(!this.working && !this.choosing)
+            .onClick((): void => { this.showSamples(false); })
           Button('选择图片')
             .backgroundColor('#E5EDFF')
             .fontColor('#1C42AA')
+            .layoutWeight(1)
             .enabled(!this.working && !this.choosing)
             .onClick((): void => { this.choose(); })
         }

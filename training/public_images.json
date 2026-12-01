@@ -1,0 +1,38 @@
+[
+  {
+    "path": "../hap/entry/src/main/resources/rawfile/public-takeout.jpg",
+    "present": true
+  },
+  {
+    "path": "../hap/entry/src/main/resources/rawfile/public-restaurant.jpg",
+    "present": true
+  },
+  {
+    "path": "../hap/entry/src/main/resources/rawfile/public-restaurant-crop.png",
+    "present": true
+  },
+  {
+    "path": "../hap/entry/src/main/resources/rawfile/public-street-ad.jpg",
+    "present": true
+  },
+  {
+    "path": "../hap/entry/src/main/resources/rawfile/public-id.jpg",
+    "present": false
+  },
+  {
+    "path": "../hap/entry/src/main/resources/rawfile/public-form.jpg",
+    "present": false
+  },
+  {
+    "path": "../hap/entry/src/main/resources/rawfile/public-invoice.jpg",
+    "present": false
+  },
+  {
+    "path": "../hap/entry/src/main/resources/rawfile/public-chat.jpg",
+    "present": false
+  },
+  {
+    "path": "../hap/entry/src/main/resources/rawfile/public-library.jpg",
+    "present": false
+  }
+]
