@@ -1,0 +1,66 @@
+{
+  "scope": "Synthetic holdout scenes with fonts unseen in training. Tiny text is a stress test.",
+  "latency_scope": "Linux host native scan with predecoded RGBA pixels. Excludes file read, image decode and HAP.",
+  "overall": {
+    "images": 400,
+    "positives": 200,
+    "negatives": 200,
+    "true_positives": 130,
+    "false_positives": 0,
+    "positive_recall": 0.65,
+    "false_positive_rate": 0.0,
+    "incomplete": 0,
+    "native_core_p50_ms": 4.126,
+    "native_core_p95_ms": 9.455
+  },
+  "by_scenario": {
+    "screenshot": {
+      "images": 100,
+      "positives": 50,
+      "negatives": 50,
+      "true_positives": 41,
+      "false_positives": 0,
+      "positive_recall": 0.82,
+      "false_positive_rate": 0.0,
+      "incomplete": 0,
+      "native_core_p50_ms": 4.214,
+      "native_core_p95_ms": 8.285
+    },
+    "dark": {
+      "images": 100,
+      "positives": 50,
+      "negatives": 50,
+      "true_positives": 42,
+      "false_positives": 0,
+      "positive_recall": 0.84,
+      "false_positive_rate": 0.0,
+      "incomplete": 0,
+      "native_core_p50_ms": 4.028,
+      "native_core_p95_ms": 4.648
+    },
+    "photo": {
+      "images": 100,
+      "positives": 50,
+      "negatives": 50,
+      "true_positives": 42,
+      "false_positives": 0,
+      "positive_recall": 0.84,
+      "false_positive_rate": 0.0,
+      "incomplete": 0,
+      "native_core_p50_ms": 8.785,
+      "native_core_p95_ms": 10.708
+    },
+    "tiny": {
+      "images": 100,
+      "positives": 50,
+      "negatives": 50,
+      "true_positives": 5,
+      "false_positives": 0,
+      "positive_recall": 0.1,
+      "false_positive_rate": 0.0,
+      "incomplete": 0,
+      "native_core_p50_ms": 3.898,
+      "native_core_p95_ms": 4.305
+    }
+  }
+}

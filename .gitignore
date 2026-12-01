@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+**/.hvigor/
+**/oh_modules/
+**/build/
+**/.idea/
+**/local.properties
+*.p12
+*.p7b
+*.cer
