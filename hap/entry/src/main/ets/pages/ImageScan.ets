@@ -2,12 +2,27 @@ import { fileIo } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import nativeGuard from 'libphoneguard.so';
 
+export class ScanBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+
+  constructor(left: number, top: number, width: number, height: number) {
+    this.left = left;
+    this.top = top;
+    this.width = width;
+    this.height = height;
+  }
+}
+
 export class ImageScan {
   found: boolean = false;
   checked: boolean = true;
   decodeMs: number = 0;
   scanMs: number = 0;
   totalMs: number = 0;
+  hit?: ScanBox;
 }
 
 const MAX_EDGE: number = 1536;
@@ -40,6 +55,10 @@ async function scanRegion(source: image.ImageSource, width: number, height: numb
     const output = await nativeGuard.scan(pixels, info.size.width, info.size.height,
       info.alphaType === image.AlphaType.PREMUL);
     summary.found = output.found;
+    if (output.found && region === undefined && output.width > 0 && output.height > 0) {
+      summary.hit = new ScanBox(output.x / info.size.width, output.y / info.size.height,
+        output.width / info.size.width, output.height / info.size.height);
+    }
     summary.checked = summary.checked && output.complete;
     summary.scanMs += output.scanMs;
   } finally {
