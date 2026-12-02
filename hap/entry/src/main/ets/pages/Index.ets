@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
-import { ImageScan, scanPhoto, scanSample } from './ImageScan';
+import { ImageScan, initReview, releaseReview, scanPhoto, scanSample } from './ImageScan';
 
 import { publicSamples, SampleCase, syntheticSamples } from './SampleGallery';
 
@@ -9,10 +9,26 @@ class PhotoRow {
   title: string;
   uri: string;
   sample?: SampleCase;
-  result?: ImageScan;
+  fast?: ImageScan;
+  review?: ImageScan;
   startedAt: number = 0;
-  elapsedMs: number = 0;
-  failed: boolean = false;
+  fastMs: number = 0;
+  reviewMs: number = 0;
+  fastFailed: boolean = false;
+  reviewFailed: boolean = false;
+
+  get result(): ImageScan | undefined {
+    return this.review ?? this.fast;
+  }
+
+  withFastResult(): PhotoRow {
+    const row = new PhotoRow(this.id, this.title, this.uri, this.sample);
+    row.startedAt = this.startedAt;
+    row.fast = this.fast;
+    row.fastMs = this.fastMs;
+    row.fastFailed = this.fastFailed;
+    return row;
+  }
 
   constructor(id: string, title: string, uri: string, sample?: SampleCase) {
     this.id = id;
@@ -35,6 +51,9 @@ struct Index {
   @State choosing: boolean = false;
   @State activeId: string = '';
   @State batchMs: number = -1;
+  @State fastBatchMs: number = -1;
+  @State reviewInitMs: number = -1;
+  @State reviewing: boolean = false;
   @State message: string = '';
 
   private async choose(): Promise<void> {
@@ -47,8 +66,7 @@ struct Index {
       if (selection.photoUris.length > 0) {
         this.rows = selection.photoUris.map((uri: string, index: number) =>
           new PhotoRow('photo-' + index, '第 ' + (index + 1) + ' 张图片', uri));
-        this.batchMs = -1;
-        this.message = '';
+        this.resetTiming();
       }
     } catch {
       this.message = '没有读取到选图结果。';
@@ -59,7 +77,13 @@ struct Index {
 
   private showSamples(showPublic: boolean): void {
     this.rows = galleryRows(showPublic);
+    this.resetTiming();
+  }
+
+  private resetTiming(): void {
     this.batchMs = -1;
+    this.fastBatchMs = -1;
+    this.reviewInitMs = -1;
     this.message = '';
   }
 
@@ -72,73 +96,139 @@ struct Index {
     }
   }
 
+  private async readRow(row: PhotoRow, context: common.UIAbilityContext, review: boolean): Promise<ImageScan> {
+    if (row.sample !== undefined) {
+      const bytes = await context.resourceManager.getRawFileContent(row.sample.file);
+      return await scanSample(bytes, review);
+    }
+    return await scanPhoto(row.uri, review);
+  }
+
+  private publishRow(rows: PhotoRow[], index: number, row: PhotoRow): void {
+    rows[index] = row;
+    this.rows = rows.slice();
+  }
+
   private async runScan(index?: number): Promise<void> {
     if (this.working || this.choosing || this.rows.length === 0) {
       return;
     }
     const rows = this.rows.slice();
     this.working = true;
-    this.batchMs = -1;
-    this.message = '';
+    this.resetTiming();
     const batchStart = Date.now();
     const context = getContext(this) as common.UIAbilityContext;
     const first = index === undefined ? 0 : index;
     const end = index === undefined ? rows.length : index + 1;
+    const pendingReview: number[] = [];
+    let reviewReady = false;
     try {
       for (let i = first; i < end; i++) {
-        const row = rows[i];
-        const pending = new PhotoRow(row.id, row.title, row.uri, row.sample);
-        pending.startedAt = Date.now();
-        rows[i] = pending;
+        const original = rows[i];
+        const row = new PhotoRow(original.id, original.title, original.uri, original.sample);
+        row.startedAt = Date.now();
         this.activeId = row.id;
-        this.rows = rows.slice();
-
-        const update = new PhotoRow(row.id, row.title, row.uri, row.sample);
-        update.startedAt = pending.startedAt;
+        this.publishRow(rows, i, row.withFastResult());
         try {
-          if (row.sample !== undefined) {
-            const bytes = await context.resourceManager.getRawFileContent(row.sample.file);
-            update.result = await scanSample(bytes);
-          } else {
-            update.result = await scanPhoto(row.uri);
-          }
+          row.fast = await this.readRow(row, context, false);
         } catch {
-          update.failed = true;
+          row.fastFailed = true;
         }
-        update.elapsedMs = Date.now() - update.startedAt;
-        rows[i] = update;
-        this.rows = rows.slice();
+        row.fastMs = Date.now() - row.startedAt;
+        if (row.fast?.found !== true) {
+          pendingReview.push(i);
+        }
+        this.activeId = '';
+        this.publishRow(rows, i, row);
+      }
+      if (index === undefined) {
+        this.fastBatchMs = Date.now() - batchStart;
+      }
+      if (pendingReview.length === 0) {
+        return;
+      }
+
+      this.reviewing = true;
+      const setupStarted = Date.now();
+      reviewReady = await initReview();
+      this.reviewInitMs = Date.now() - setupStarted;
+      if (!reviewReady) {
+        this.message = '系统 OCR 不可用，快速未检出的图片仍需复查。';
+      }
+      for (const i of pendingReview) {
+        const row = rows[i].withFastResult();
+        if (reviewReady) {
+          this.activeId = row.id;
+          this.publishRow(rows, i, row.withFastResult());
+          const reviewStarted = Date.now();
+          try {
+            row.review = await this.readRow(row, context, true);
+          } catch {
+            row.reviewFailed = true;
+          }
+          row.reviewMs = Date.now() - reviewStarted;
+        } else {
+          row.reviewFailed = true;
+        }
+        this.activeId = '';
+        this.publishRow(rows, i, row);
       }
     } finally {
+      if (reviewReady) {
+        try {
+          await releaseReview();
+        } catch {
+          if (this.message.length === 0) {
+            this.message = 'OCR 资源释放出现异常。';
+          }
+        }
+      }
       if (index === undefined) {
         this.batchMs = Date.now() - batchStart;
       }
       this.activeId = '';
+      this.reviewing = false;
       this.working = false;
     }
   }
 
   private status(row: PhotoRow): string {
-    if (row.failed) {
-      return '无法读取或识别';
+    if (this.activeId === row.id) {
+      return this.reviewing ? '正在 OCR 复查…' : '正在快速检测…';
     }
-    const result = row.result;
-    if (result === undefined) {
-      return this.activeId === row.id ? '正在检测…' : '待检测';
+    if (row.fast?.found === true) {
+      return '快速检出疑似手机号';
     }
-    if (result.found) {
-      return '可能含手机号';
+    if (row.review?.found === true) {
+      return 'OCR 检出疑似手机号';
     }
-    return result.checked ? '未检出手机号' : '检测未完成';
+    if (row.review?.checked === true) {
+      return '复查未检出手机号';
+    }
+    if (row.review !== undefined || row.reviewFailed) {
+      return '复查未完成';
+    }
+    if (row.startedAt > 0) {
+      return row.fastFailed ? '快速检测失败，等待复查' : '快速未检出，等待复查';
+    }
+    return '待检测';
   }
 
   private timingText(row: PhotoRow): string {
-    const result = row.result;
-    if (result === undefined) {
-      return row.failed ? '耗时 ' + row.elapsedMs + ' ms' : '';
+    let text = '';
+    if (row.fast !== undefined || row.fastFailed) {
+      text = '快速 ' + row.fastMs + ' ms';
+      if (row.fast !== undefined) {
+        text += ' · 解码 ' + row.fast.decodeMs + ' ms · 原生 ' + row.fast.scanMs.toFixed(1) + ' ms';
+      }
     }
-    return '总计 ' + row.elapsedMs + ' ms · 解码 ' + result.decodeMs +
-      ' ms · 原生扫描 ' + result.scanMs.toFixed(1) + ' ms';
+    if (row.review !== undefined) {
+      text += '\n复查 ' + row.reviewMs + ' ms · 解码 ' + row.review.decodeMs +
+        ' ms · OCR ' + row.review.scanMs.toFixed(1) + ' ms';
+    } else if (row.reviewFailed && row.reviewMs > 0) {
+      text += '\n复查失败 · ' + row.reviewMs + ' ms';
+    }
+    return text;
   }
 
   private startText(startedAt: number): string {
@@ -152,13 +242,17 @@ struct Index {
   private sampleOutcome(row: PhotoRow): string {
     const sample = row.sample;
     const result = row.result;
-    if (sample === undefined || result === undefined || (!result.found && !result.checked)) {
+    if (sample === undefined || result === undefined || (!result.found && row.review?.checked !== true)) {
       return '';
     }
     if (sample.hasPhone === result.found) {
       return '与样图标注一致';
     }
     return sample.hasPhone ? '漏检：样图里有手机号' : '误报：样图里没有手机号';
+  }
+
+  private detectedCount(): number {
+    return this.rows.filter((row: PhotoRow): boolean => row.result?.found === true).length;
   }
 
   private percent(value: number): string {
@@ -172,7 +266,7 @@ struct Index {
       const result = row.result;
       if (result?.found) {
         flagged.push(row.title);
-      } else if (result === undefined || !result.checked) {
+      } else if (row.review?.checked !== true) {
         incomplete.push(row.title);
       }
     });
@@ -260,7 +354,7 @@ struct Index {
         Text(this.status(row))
           .fontSize(15)
           .fontWeight(FontWeight.Medium)
-          .fontColor(row.result?.found || row.failed ? '#9A3412' : '#263853')
+          .fontColor(row.result?.found || row.reviewFailed ? '#9A3412' : '#263853')
           .layoutWeight(1)
         Button(row.startedAt === 0 ? '检测这张' : '重新检测')
           .fontSize(14)
@@ -273,7 +367,7 @@ struct Index {
       if (row.startedAt > 0) {
         Text(this.startText(row.startedAt)).fontSize(13).fontColor('#485672')
       }
-      if (row.result !== undefined || row.failed) {
+      if (this.timingText(row).length > 0) {
         Text(this.timingText(row)).fontSize(13).fontColor('#485672')
       }
       if (this.sampleOutcome(row).length > 0) {
@@ -321,7 +415,7 @@ struct Index {
         }
         .width('100%')
         Row({ space: 10 }) {
-          Button(this.working ? '正在检测…' : '开始全部检测')
+          Button(this.working ? (this.reviewing ? '正在复查…' : '快速检测中…') : '开始全部检测')
             .backgroundColor('#1D4ED8')
             .enabled(!this.working && !this.choosing)
             .onClick((): void => { this.runScan(); })
@@ -332,8 +426,20 @@ struct Index {
             .onClick((): void => { this.simulateSend(); })
         }
         .width('100%')
+        if (this.detectedCount() > 0) {
+          Text('已检出疑似手机号 ' + this.detectedCount() + ' 张')
+            .fontSize(15).fontWeight(FontWeight.Medium).fontColor('#9A3412').width('100%')
+        }
+        if (this.fastBatchMs >= 0) {
+          Text('整批快速检测 ' + this.fastBatchMs + ' ms')
+            .fontSize(14).fontColor('#485672').width('100%')
+        }
+        if (this.reviewInitMs >= 0) {
+          Text('OCR 初始化 ' + this.reviewInitMs + ' ms')
+            .fontSize(14).fontColor('#485672').width('100%')
+        }
         if (this.batchMs >= 0) {
-          Text('整批耗时 ' + this.batchMs + ' ms')
+          Text('整批结束耗时 ' + this.batchMs + ' ms')
             .fontSize(14).fontColor('#485672').width('100%')
         }
         if (this.message.length > 0) {
@@ -342,7 +448,7 @@ struct Index {
         ForEach(this.rows, (row: PhotoRow, index: number) => {
           this.photoCard(row, index)
         }, (row: PhotoRow): string =>
-          row.id + ':' + row.startedAt + ':' + this.status(row) + ':' + row.elapsedMs)
+          row.id + ':' + row.startedAt + ':' + this.status(row) + ':' + row.fastMs + ':' + row.reviewMs)
       }
       .padding({ left: 16, right: 16, top: 20, bottom: 28 })
       .width('100%')

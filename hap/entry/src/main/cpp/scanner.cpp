@@ -5,6 +5,8 @@
 #include <array>
 #include <cmath>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace phoneguard {
@@ -82,12 +84,60 @@ Digit Classify(const Box& box, const std::vector<uint8_t>& mask, int stride)
             confidence};
 }
 
-bool LooksLikeMobile(const std::string& run)
+bool LooksLikeMobile(std::string_view run)
 {
     // Mainland China shape screening. This broad prefix test allows future subranges.
     const size_t start = run.size() == 13 && run[0] == '8' && run[1] == '6' ? 2 : 0;
     return run.size() == start + 11 && run[start] == '1' &&
            run[start + 1] >= '3' && run[start + 1] <= '9';
+}
+
+int DigitGap(const Box& left, const Box& right)
+{
+    return right.x - left.right - 1;
+}
+
+std::pair<size_t, size_t> NumberBounds(std::string_view digits, const std::vector<Box>& boxes,
+                                      size_t start)
+{
+    const size_t length = digits.size();
+    if (LooksLikeMobile(digits)) {
+        return {start, start + length};
+    }
+    if (length < 14) {
+        return {};
+    }
+
+    // A longer numeric ID stays intact unless a much larger gap supports a real boundary.
+    std::vector<int> gaps;
+    gaps.reserve(length - 1);
+    for (size_t i = 1; i < length; ++i) {
+        gaps.push_back(std::max(0, DigitGap(boxes[start + i - 1], boxes[start + i])));
+    }
+    auto median = gaps.begin() + gaps.size() / 2;
+    std::nth_element(gaps.begin(), median, gaps.end());
+    const int ordinaryGap = *median;
+    for (const size_t phoneLength : {11u, 13u}) {
+        if (length < phoneLength + 3) {
+            continue;
+        }
+        for (const size_t split : {phoneLength, length - phoneLength}) {
+            const Box& left = boxes[start + split - 1];
+            const Box& right = boxes[start + split];
+            const int gap = DigitGap(left, right);
+            const int height = std::min(left.Height(), right.Height());
+            if (gap < 2 * ordinaryGap + 3 || gap * 5 < height * 2) {
+                continue;
+            }
+            if (LooksLikeMobile(digits.substr(0, split))) {
+                return {start, start + split};
+            }
+            if (LooksLikeMobile(digits.substr(split))) {
+                return {start + split, start + length};
+            }
+        }
+    }
+    return {};
 }
 
 Match CheckRow(Row& row, const std::vector<uint8_t>& mask, int stride)
@@ -103,7 +153,7 @@ Match CheckRow(Row& row, const std::vector<uint8_t>& mask, int stride)
         while (end < boxes.size()) {
             const auto& current = boxes[end];
             const auto& previous = boxes[end - 1];
-            const int gap = current.x - previous.right - 1;
+            const int gap = DigitGap(previous, current);
             if (gap > std::max(current.Height(), previous.Height()) * 13 / 10) {
                 break;
             }
@@ -117,12 +167,13 @@ Match CheckRow(Row& row, const std::vector<uint8_t>& mask, int stride)
             for (size_t i = segment; i <= end; ++i) {
                 const Digit digit = i < end ? Classify(boxes[i], mask, stride) : Digit{};
                 if (digit.value == '?') {
-                    if (LooksLikeMobile(digits)) {
-                        const Box& first = boxes[start];
-                        const Box& last = boxes[i - 1];
+                    const auto bounds = NumberBounds(digits, boxes, start);
+                    if (bounds.first != bounds.second) {
+                        const Box& first = boxes[bounds.first];
+                        const Box& last = boxes[bounds.second - 1];
                         int top = first.y;
                         int bottom = first.bottom;
-                        for (size_t j = start + 1; j < i; ++j) {
+                        for (size_t j = bounds.first + 1; j < bounds.second; ++j) {
                             top = std::min(top, boxes[j].y);
                             bottom = std::max(bottom, boxes[j].bottom);
                         }
@@ -176,6 +227,22 @@ Match FindRows(std::vector<Box>& boxes, const std::vector<uint8_t>& mask, int st
         }
     }
     return {};
+}
+
+bool HasColorfulBackground(const uint8_t* data, int width, int height, int stride)
+{
+    constexpr int kGrid = 12;
+    int colorful = 0;
+    for (int row = 0; row < kGrid; ++row) {
+        const int y = (2 * row + 1) * height / (2 * kGrid);
+        for (int column = 0; column < kGrid; ++column) {
+            const int x = (2 * column + 1) * width / (2 * kGrid);
+            const uint8_t* pixel = data + y * stride + x * 4;
+            const auto range = std::minmax({pixel[0], pixel[1], pixel[2]});
+            colorful += pixel[3] >= 128 && range.second - range.first > 32;
+        }
+    }
+    return colorful >= kGrid * kGrid / 4;
 }
 
 std::vector<uint8_t> Gray(const uint8_t* data, int width, int height, int stride, int channels, bool premultiplied)
@@ -288,8 +355,10 @@ Match Scan(const uint8_t* data, size_t bytes, int width, int height, int stride,
     }
 
     std::vector<int8_t> contrast(gray.size());
-    constexpr int radius = 13;
-    constexpr int threshold = 20;
+    // Use a wider contrast window on colorful signs without adding a second full image scan.
+    const bool colorful = channels == 4 && HasColorfulBackground(data, width, height, stride);
+    const int radius = colorful ? 18 : 13;
+    const int threshold = colorful ? 36 : 42;
     for (int y = 0; y < height; ++y) {
         const int top = std::max(0, y - radius);
         const int bottom = std::min(height, y + radius + 1);
